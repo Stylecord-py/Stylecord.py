@@ -232,7 +232,7 @@ class Client:
         latency = await self.shards.ping(timeout, shard_id)
         return latency
     
-    # • run • #
+    #===| run |===#
     async def start(self, token:Token | str):
         token = Token(token)
 
