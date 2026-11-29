@@ -11,7 +11,7 @@ class Snowflake(int):
     async def convert(ctx, value) -> Snowflake:
         match = re.search(r"\d{17,19}", str(value))
         if not match:
-            raise ValueError(f"The argument '{argument}' is not a valid Snowflake.")
+            raise ValueError(f"The argument '{value}' is not a valid Snowflake.")
         return Snowflake(int(match.group(0)))
     
     @property
@@ -43,3 +43,17 @@ class Snowflake(int):
 
     def __str__(self):
         return str(int(self))
+
+def is_discord_snowflake(value: int | str) -> bool:
+    try:
+        num = int(value)
+    except (ValueError, TypeError):
+        return False
+    
+    if num < 4194304:
+        return False
+    
+    timestamp_ms = (num >> 22) + DISCORD_EPOCH
+    max_reasonable_timestamp = 4102444800000  # Ano 2100 em ms
+    
+    return DISCORD_EPOCH <= timestamp_ms <= max_reasonable_timestamp

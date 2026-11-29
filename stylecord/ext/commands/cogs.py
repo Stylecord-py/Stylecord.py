@@ -1,20 +1,6 @@
 import inspect, importlib
 
-def command(name=None, aliases=None, prefixes=None):
-    def decorator(func):
-        func.__stylecord_command__ = {
-            "name": name or func.__name__,
-            "aliases": aliases or [],
-            "prefixes": prefixes or [],
-        }
-        return func
-    return decorator
-
-def listener(event_name=None):
-    def decorator(func):
-        func.__stylecord_listener__ = event_name or func.__name__
-        return func
-    return decorator
+from .decorators import command, listener
 
 class Cog:
     command = staticmethod(command)

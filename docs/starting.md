@@ -19,7 +19,7 @@ intents = stylecord.Intents()
 client = stylecord.Client(intents=intents)
 ```
 
-4. **Função __[on_ready](events#on_ready.md)__ para o capturar o início do bot:**
+4. **Função __[on_ready](events#on_ready.md)__ para capturar o início da aplicação:**
 ```py
 @client.event # decorador que diz ao python: Ei! essa função é um evento que teve ser chamado.
 async def on_ready():

@@ -1,38 +1,49 @@
-import httpx
+import re
+from binascii import a2b_base64, Error as _Base64Error
 
 from ..errors import errors
 
-REST_API = "https://discord.com/api/v10"
+# <id in base64>.<timestamp>.<hmac>
+_TOKEN = re.compile(r"([\w-]{18,32})\.[\w-]{5,10}\.[\w-]{20,60}", re.ASCII)
+
+def _user_id(part:str) -> str | None:
+    try:
+        return a2b_base64(part + "=" * (-len(part) % 4)).decode("ascii")
+    except (_Base64Error, UnicodeDecodeError):
+        return None
 
 class Token(str):
     MIN_LENGTH = 50
     MAX_LENGTH = 100
 
-    @classmethod
-    def __get_validators__(cls):
-        yield cls.validate
+    def __new__(cls, value):
+        return super().__new__(cls, cls.validate(value))
 
     @classmethod
-    def validate(cls, value, info):
+    def validate(cls, value) -> str:
         if not isinstance(value, str):
             raise errors.InvalidTokenError("A token must be a string.")
+
+        value = value.removeprefix("Bot ").strip()
 
         if not (cls.MIN_LENGTH <= len(value) <= cls.MAX_LENGTH):
             raise errors.InvalidTokenError("Token with invalid size.")
 
-        if not cls._check_token(value):
-            raise errors.InvalidTokenError("Token rejected by the Discord API.")
+        match = _TOKEN.fullmatch(value)
+        if not match:
+            raise errors.InvalidTokenError("Token with invalid format.")
 
-        return cls(value)
-    
+        user_id = _user_id(match.group(1))
+        if user_id is None or not user_id.isdigit():
+            raise errors.InvalidTokenError("Token with invalid format.")
+
+        return value
+
     @staticmethod
-    def _check_token(token:str) -> bool:
+    async def verify(restapi) -> bool:
         try:
-            with httpx.Client(timeout=5) as client:
-                r = client.get(
-                    f"{REST_API}/users/@me",
-                    headers={"Authorization": f"Bot {token}"}
-                )
-                return r.status_code == 200
-        except httpx.RequestError:
+            await restapi.fetch_gateway_bot()
+        except errors.InvalidTokenError:
             return False
+
+        return True

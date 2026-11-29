@@ -2,6 +2,7 @@ import inspect, importlib
 
 from ...client import Client
 
+from ..._shareability import runner
 from ...models.message import Message
 
 from .context import Context
@@ -9,14 +10,16 @@ from .token_view import TokenView
 from .cogs import Cog
 
 class Bot(Client):
-    def __init__(self, prefix:str = None, intents:"Intents" | None = None):
-        super().__init__(intents)
+    def __init__(self, prefix:str = None, intents:"Intents" | None = None, shard_count:int | None = None, shard_ids = None):
+        super().__init__(intents, shard_count, shard_ids)
         self.prefix = prefix
         self.commands = {}
         self.cogs = {}
 
-    def command(self, name=None, aliases=None, prefixes=None):
+    def command(self, name=None, aliases=None, prefixes=None, mode=None):
         def decorator(func):
+            if mode:
+                func._mode = mode
             cmd_name = name or func.__name__
             cmd_aliases = aliases or []
             cmd_prefixes = prefixes or [self.prefix]
@@ -30,8 +33,9 @@ class Bot(Client):
             return func
         return decorator
 
-    async def handle_message(self, data:dict):
-        message = await Message.create(data)
+    async def handle_message(self, data:dict, shard = None):
+        message = await Message.create(data, self._restapi_of(shard))
+        message.shard_id = shard.shard_id if shard else 0
         if "on_message" in self.events:
             await self.dispatch("on_message", message)
         else:
@@ -79,6 +83,7 @@ class Bot(Client):
     async def invoke(self, ctx:Context, func, tv:TokenView):
         sig = inspect.signature(func)
         params = list(sig.parameters.values())
+        mode = getattr(func, "_mode", "task")
         converters = {
             int: int,
             float: float,
@@ -93,7 +98,7 @@ class Bot(Client):
             kind = param.kind
     
             if i == 0:
-                args.append(ctx)
+                args.append(None if mode == "process" else ctx)
                 continue
     
             if kind == inspect.Parameter.VAR_POSITIONAL:  # *args
@@ -128,7 +133,7 @@ class Bot(Client):
             val = await self.run_converters(ctx, ann, raw)
             args.append(val)
     
-        return await func(*args, **kwargs)
+        return await runner.run(func, *args, mode=mode, **kwargs)
 
     def add_converter(type_, func):
         converters[type_] = func

@@ -1,26 +1,34 @@
-import asyncio, logging, inspect
-from pydantic import validate_call
+import inspect
 from typing import List
 
-from ._utils import checkers, core, restapi
+from ._connection.shards import ShardManager
+from ._shareability import aio, runner
 from .errors import errors
 
 from .types.snowflake import Snowflake
 from .types.token import Token
 
-from .models.channel import Channel
+from .models.channels import Channel
 from .models.client_user import ClientUser
-from .models.intents import Intents
+from .models.intents import Intents, AutoIntents
 from .models.message import Message
 from .models.guild import Guild
 from .models.user import Member
 from .models.status import Status
-from .models.activity import Activity
+from .models.activities import Activity
 
-from .ext.decorators.retry import async_retry
+from .ext.decorators.retry import retry
 
 class Client:
-    def __init__(self, intents:"Intents" | None = None):
+    def __init__(self, intents:Intents | AutoIntents | str | None = "auto", shard_count:int | None = None, shard_ids:List[int] | None = None):
+        if isinstance(intents, (Intents, AutoIntents)): 
+            self.intents = intents
+        elif isinstance(intents, str):
+            if intents.lower() == "auto":
+                self.intents = AutoIntents()
+        else: 
+            raise TypeError(f"{intents} is not valid.")
+        
         # Basic information
         self.user = None
         self.id = None
@@ -49,40 +57,31 @@ class Client:
         self.auth = {}
 
         # Internal control
-        if isinstance(intents, Intents): self.intents = intents
-        else: raise TypeError(f"{intents} is not valid.")
         self.events = {}
         self.trace = []
+        self.s = None
 
-    def event(self, name=None):
+        # Shards
+        self.shards = ShardManager(self, shard_count, shard_ids)
+
+    def event(self, name=None, mode=None):
         if callable(name):                      # @bot.event
-            self.events[name.__name__] = name
+            event_name = name.__name__
+            self.events[event_name] = name
+            
             return name
     
         def decorator(func):                    # @bot.event("on_ready") / @bot.event()
+            if mode:
+                func._mode = mode
             self.events[name or func.__name__] = func
             return func
         return decorator
     
     async def dispatch(self, event_name, *args, **kwargs):
-        def _log_task_error(task:asyncio.Task):
-            try:
-                exc = task.exception()
-            except asyncio.CancelledError:
-                logging.debug(f"Task '{event_name}' canceled.")
-                return
-            
-            if exc is None:
-                return
-            elif isinstance(exc, asyncio.CancelledError):
-                logging.debug(f"Task {event_name} canceled.")
-            else:
-                logging.exception(f"Error in '{event_name}':\n{exc}")
-        
         handler = self.events.get(event_name)
         if handler:
-            task = asyncio.create_task(handler(*args, **kwargs))
-            task.add_done_callback(_log_task_error)
+            runner.spawn_handler(handler, *args, mode=getattr(handler, "_mode", "task"), **kwargs)
                 
     def __repr__(self):
         return (
@@ -98,12 +97,13 @@ class Client:
     async def handle_connect(self):
         await self.dispatch("on_connect")
     
-    async def handle_ready(self, data:dict):
+    async def handle_ready(self, data:dict, shard = None):
         async def _load_guilds(guild_dicts):
-            #fetch_guilds_dicts = [await restapi.client.fetch_guild(g["id"]) for g in guild_dicts]
-            #self.guilds = [await Guild.create(fg) for fg in fetch_guilds_dicts]
-            tasks = [restapi.client.fetch_guild(g["id"]) for g in guild_dicts]
-            fetch_guilds_dicts = await asyncio.gather(*tasks, return_exceptions=True)
+            restapi = shard.restapi if shard else self.shards.restapi
+            fetch_guilds_dicts = [await restapi.fetch.guild(g["id"]) for g in guild_dicts]
+            self.guilds = [await Guild.create(fg) for fg in fetch_guilds_dicts]
+            tasks = [restapi.fetch.guild(g["id"]) for g in guild_dicts]
+            fetch_guilds_dicts = await aio.gather(*tasks, return_exceptions=True)
 
             for fg in fetch_guilds_dicts:
                 guild = await Guild.create(fg)
@@ -122,9 +122,10 @@ class Client:
         self.user = ClientUser(user)
         
         # Session
-        self._session_id = d.get("session_id")
-        self.session_type = d.get("session_type")
-        self.resume_gateway_url = d.get("resume_gateway_url")
+        if shard is None or shard is self.shards.main:
+            self._session_id = d.get("session_id")
+            self.session_type = d.get("session_type")
+            self.resume_gateway_url = d.get("resume_gateway_url")
 
         # Structures
         self.user_settings = d.get("user_settings", {})
@@ -140,89 +141,124 @@ class Client:
         self.application = d.get("application", {})
         self.trace = d.get("_trace", [])
 
-        asyncio.create_task(_load_guilds(guild_dicts))
-        asyncio.create_task(restapi.client._load_cache(d))
-        await self.dispatch("on_ready")
+        #asyncio.create_task(_load_guilds(guild_dicts))
+        #asyncio.create_task(restapi.client._load_cache(d))
+        if shard is None:
+            await self.dispatch("on_ready")
+            return
 
-    async def handle_pong(self, ping=None):
-        self.latency = ping
+        was_ready = all(s.ready for s in self.shards)
+        shard.ready = True
+
+        await self.dispatch("on_shard_ready", shard.shard_id)
+
+        if not was_ready and all(s.ready for s in self.shards):
+            await self.dispatch("on_ready")
+
+    async def handle_pong(self, ping=None, shard = None):
+        self.latency = self.shards.latency if shard else ping
         await self.dispatch("on_pong", ping)
 
-    async def handle_message(self, data):
-        message = await Message.create(data)
+    async def handle_message(self, data, shard = None):
+        message = await Message.create(data, self._restapi_of(shard))
+        message.shard_id = shard.shard_id if shard else 0
         await self.dispatch("on_message", message)
     
     #===| FUNCTIONS |===#
     # • fetchs • #
     async def fetch_channel(self, channel_id:Snowflake, force:bool = False) -> "Channel":
         if not self.intents._get_flag("guilds"):
-            raise errors.MissingIntents("guilds")
+            raise errors.MissingIntent("guilds")
         
-        data = await restapi.client.fetch_channel(str(channel_id), force)
-        channel = await Channel.from_dict(data)
-
-        return channel
+        return await self.shards.restapi.fetch.channel(str(channel_id), force)
 
     async def fetch_guild(self, guild_id:Snowflake, force:bool = False) -> "Guild":
         if not self.intents._get_flag("guilds"):
-            raise errors.MissingIntents("guilds")
+            raise errors.MissingIntent("guilds")
         
-        data = await restapi.client.fetch_guild(str(guild_id), force)
-        guild = Guild.create(data)
-
-        return guild
+        return await self.shards.for_guild(guild_id).restapi.fetch.guild(str(guild_id), force)
 
     async def fetch_members(self, guild_id:Snowflake, force:bool = False):
         if not self.intents._get_flag("members"):
-            raise errors.MissingIntents("members")
+            raise errors.MissingIntent("members")
 
-        data = await restapi.client.fetch_members(str(guild_id), force)
-        members = [Member(m) for m in data]
-
-        return members
+        return await self.shards.for_guild(guild_id).restapi.fetch.all_members(str(guild_id), force)
 
     async def fetch_member(self, guild_id:Snowflake, user_id:Snowflake, force:bool = False):
         if not self.intents._get_flag("members"):
-            raise errors.MissingIntents("members")
+            raise errors.MissingIntent("members")
 
-        data = await restapi.client.fetch_member(str(guild_id), str(user_id), force)
-        member = Member(data)
+        return await self.shards.for_guild(guild_id).restapi.fetch.member(str(guild_id), str(user_id), force)
 
-        return member
+    # • shards • #
+    def _restapi_of(self, shard = None):
+        if shard:
+            return shard.restapi
+
+        return self.shards.restapi if self.shards.shards else None
+
+    @property
+    def shard_count(self) -> int | None:
+        return self.shards.shard_count
+
+    @property
+    def latencies(self) -> list[tuple[int, float | None]]:
+        return [(shard.shard_id, shard.latency) for shard in self.shards]
+
+    def get_shard(self, shard_id:int):
+        return self.shards.get(shard_id)
+
+    def shard_id_for(self, guild_id:Snowflake) -> int:
+        return self.shards.shard_id_for(guild_id)
 
     # • status • #
-    async def set_status(self, activity:Activity, status:Status = Status.online):
-        await self._conn.set_status([activity], status)
+    async def set_status(self, activity:Activity, status:Status = Status.online, shard_id:int | None = None):
+        await self.shards.set_status([activity], status, shard_id)
 
-    @async_retry(max_attempts=3, delay=(1, 30))
+    @retry(max_attempts=10, base_delay=1, max_delay=60)
     async def cycle_status(self, activities:List[Activity], next_status:int | float = 12, status:Status = Status.online):
         while True:
             for activity in activities:
                 prioritized = self.prioritize_activity(activities, activity)
-                await self._conn.set_status(prioritized, status)
-                await asyncio.sleep(next_status)
+                await self.shards.set_status(prioritized, status)
+                await aio.sleep(next_status)
     
     def prioritize_activity(self, activities:List[Activity], first:Activity) -> list[Activity]:
         activities = [a for a in activities if a.name != first.name]
         return [first] + activities
 
     # • outhers • #
-    async def ping(self, timeout:int = 60):
-        latency = await self._conn.send_ping(timeout)
+    async def ping(self, timeout:int = 60, shard_id:int | None = None):
+        latency = await self.shards.ping(timeout, shard_id)
         return latency
     
     # • run • #
-    @validate_call
-    async def start(self, token:Token):
-        if hasattr(self, "setup_hook"):
-            func = getattr(self, "setup_hook")
-            if callable(func) and inspect.iscoroutinefunction(func):
-                await func()
-        
-        self._conn = core.Connection(self)
-        await self._conn.login(token, self.intents)
+    async def start(self, token:Token | str):
+        token = Token(token)
+
+        if isinstance(self.intents, AutoIntents):
+            self.intents.load(self.events.keys())
+
+        try:
+            async with aio.open_scope():
+                if hasattr(self, "setup_hook"):
+                    func = getattr(self, "setup_hook")
+                    if callable(func) and inspect.iscoroutinefunction(func):
+                        await func()
+                
+                try:
+                    await self.shards.start(token, self.intents)
+                    await self.shards.stop.wait()
+
+                    if self.shards.error:
+                        raise self.shards.error
+                finally:
+                    await self.shards.close()
+        finally:
+            runner.shutdown()
         
     def run(self, token):
-        try: asyncio.run(self.start(token))
+        token = Token(token)
+        try: aio.run(self.start, token)
         except KeyboardInterrupt: pass
         

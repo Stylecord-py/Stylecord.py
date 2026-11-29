@@ -1,25 +1,49 @@
-import asyncio, functools, random, logging
+import functools, logging, inspect
+from typing import Type, Tuple
 
-from ...types.ranges import TupleRange
+from ..._shareability import aio
+from ...types.exponential_backoff import ExponentialBackoff
 
-def async_retry(max_attempts:int = 3, delay:TupleRange | tuple = TupleRange(1, 10)):
-    if isinstance(delay, tuple):
-        delay = TupleRange(*delay)
-    
+def retry(
+    base_delay:float = 1.0,
+    max_delay:float = 60.0,
+    factor:float = 2.0,
+    jitter:bool = True,
+    max_attempts:int = 3,
+	exceptions:Type[Exception] | Tuple[Type[Exception], ...] = Exception,
+    fatal:Type[Exception] | Tuple[Type[Exception], ...] = ()
+):
     def decorator(func):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
-            current_delay = delay.start
+            backoff = ExponentialBackoff(
+                base_delay=base_delay,
+                max_delay=max_delay,
+                factor=factor,
+                jitter=jitter,
+                max_attempts=max_attempts
+            )
             
-            for attempt in range(max_attempts + 1):
+            while True:
                 try:
-                    return await func(*args, **kwargs)
+                    result = func(*args, **kwargs)
+                    if inspect.isawaitable(result):
+                        return await result
+                    return result
+                except fatal:
+                    raise
+                except exceptions as e:
+                    try:
+                        delay = backoff.next_delay()
+                    except RuntimeError:
+                        logging.error(f"The maximum number of attempts on {func.__name__} has been exhausted.")
+                        raise e from None
 
-                except Exception as e:
-                    current_delay = delay.next_delay(attempt, max_attempts)
-                    await asyncio.sleep(current_delay + random.uniform(0, 0.9))
-                    logging.warning(f"Attempt failed: {e}, retry in {current_delay}s...")
+                    logging.warning(
+                        f"Failed attempt {backoff.attempts}/{max_attempts} ({type(e).__name__}: {e}). "
+						f"Retry in {delay:.2f}s..."
+                    )
+                    await aio.sleep(delay)
 
-            raise RuntimeError(f"Too many attempts during retry.")
         return wrapper
     return decorator

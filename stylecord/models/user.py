@@ -1,7 +1,7 @@
-from .._utils import restapi
+from .._utils.convert import USER_MENTION, match_id, find_user_data, find_member_data, search_member_data, fail, rest_of
 
+from ..errors.exceptions import StylecordException
 from ..types.snowflake import Snowflake
-from ._utils.convert import USER_MENTION, match_id, find_user_data, find_member_data, search_member_data, fail
 
 from .assets import Asset, UserAssets
 
@@ -16,16 +16,20 @@ class _LazyDM:
         return await self._user.send(content, tts=tts)
 
 class User:
-    def __init__(self, data:dict):
+    def __init__(self, data:dict = {}, restapi = None):
+        self._restapi = restapi
+        self.raw_data = data
+
         # Identificação
         id = data.get("id") or data.get("user_id")
-        self.id = Snowflake(id)
+        self.id = Snowflake(id) if id else None
         self.name = data.get("username")
         self.global_name = data.get("global_name")
         self.discriminator = data.get("discriminator")
-        self.bot = data.get("bot", False)
+        self.is_bot = data.get("bot", False)
 
         # Aparência
+        """
         avatar_hash = data.get("avatar")
         banner_hash = data.get("banner")
         avatar_decoration_data = data.get("avatar_decoration_data")
@@ -51,6 +55,7 @@ class User:
             banner_hash=banner_hash,
             avatar_decoration_data=avatar_decoration_data
         )
+        """
         self.display_name_styles = data.get("display_name_styles")
         self.vad_colors = data.get("vad_colors")
         
@@ -65,12 +70,12 @@ class User:
     @staticmethod
     async def convert(ctx, value:str) -> "User":
         if match_id(value, USER_MENTION):
-            return User(await find_user_data(ctx, value))
+            return User(await find_user_data(ctx, value), rest_of(ctx))
 
         # Nome (sem menção/ID): tenta achar um membro do servidor com esse nome exato.
         data = await search_member_data(ctx, value)
         if data:
-            return Member(data)
+            return Member(data, rest_of(ctx))
         raise fail("User", value)
 
     @property
@@ -84,10 +89,10 @@ class User:
         return self.global_name or self.name
 
     async def create_dm(self) -> "DMChannel":
-        from .channel import Channel
-        
-        data = await restapi.client.fetch_dm(str(self.id))
-        return await Channel.from_dict(data)
+        if self._restapi is None:
+            raise StylecordException("This user has no restapi to create a DM.")
+
+        return await self._restapi.fetch.dm(str(self.id))
 
     async def send(self, content:str, tts:bool = False):
         dm = await self.create_dm()
@@ -108,9 +113,10 @@ class User:
         return f"<User id={self.id.value} tag={self.tag} display_name={self.display_name}>"
 
 class Member(User):
-    def __init__(self, data:dict):
+    def __init__(self, data:dict, restapi = None):
         user = data["user"]
-        super().__init__(user)
+        super().__init__(user, restapi)
+        self.raw_data = data
         
         self.roles = data.get("roles", [])
         self.nick = data.get("nick")
@@ -122,7 +128,7 @@ class Member(User):
 
     @staticmethod
     async def convert(ctx, value:str) -> "Member":
-        return Member(await find_member_data(ctx, value))
+        return Member(await find_member_data(ctx, value), rest_of(ctx))
 
     @property
     def display_name(self):
@@ -138,7 +144,21 @@ class Member(User):
         return f"<Member id={self.id.value} display_name={self.display_name} joined_at={self.joined_at}>"
 
 class Author:
-    def __new__(cls, data:dict):
-        if "user" in data:
-            return Member(data)
-        return User(data)
+    def __init__(self, data:dict, restapi = None):
+        user_data = data.get("author") or data.get("user") or data
+        member_data = data.get("member")
+
+        if member_data is None and "user" in data and "roles" in data:
+            member_data = data
+
+        self.user = User(user_data, restapi)
+        self.member = Member({**member_data, "user": user_data}, restapi) if member_data else None
+
+    def __getattr__(self, name:str):
+        if self.member and hasattr(self.member, name):
+            return getattr(self.member, name)
+        
+        if hasattr(self.user, name):
+            return getattr(self.user, name)
+        
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")

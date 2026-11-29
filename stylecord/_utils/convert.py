@@ -1,9 +1,8 @@
 import re
 
-from .._utils import restapi
-
 from ..errors.discord_errors import NotFound
 from ..errors.errors import BadArgument
+from ..errors.exceptions import StylecordException
 
 RAW_ID = re.compile(r"^\d{15,22}$")
 CHANNEL_MENTION = re.compile(r"^<#(\d+)>$")
@@ -29,17 +28,26 @@ def require_guild(ctx, kind:str):
         raise BadArgument(f"{kind} conversion only works inside a server.")
     return guild
 
-async def _get_json(path:str, **params):
-    rc = restapi.client
-    r = await rc.httpx_client.get(f"{rc._rest_api}{path}", headers=rc.headers, params=params or None)
-    return r.json()
+def rest_of(ctx):
+    rc = getattr(ctx, "_restapi", None)
+    if rc is None:
+        raise StylecordException("The conversion needs a restapi, and this context has none.")
+    return rc
+
+def _data(obj):
+    return obj if isinstance(obj, dict) else getattr(obj, "raw_data", None)
+
+async def _get_json(rc, path:str, **params):
+    r = await rc.request(path, params=params or None)
+    return r.dict()
 
 #===| CHANNELS |===#
 async def find_channel_data(ctx, value:str, types:tuple | None = None) -> dict:
     cid = match_id(value, CHANNEL_MENTION)
     if cid:
+        rc = rest_of(ctx)
         try:
-            data = await restapi.client.fetch_channel(cid)
+            data = _data(await rc.fetch.channel(cid))
         except NotFound:
             raise fail("Channel", value)
 
@@ -49,18 +57,18 @@ async def find_channel_data(ctx, value:str, types:tuple | None = None) -> dict:
 
     guild = require_guild(ctx, "Channel")
     name = value.strip().lstrip("#").replace(" ", "-").lower()
-    rc = restapi.client
+    rc = rest_of(ctx)
 
     # 1) cache
-    if rc._cache_channels is not None:
-        for data, _ in list(rc._cache_channels.values()):
-            if str(data.get("guild_id")) == str(guild.id) and (data.get("name") or "").lower() == name:
-                if types is None or data.get("type") in types:
-                    return data
+    for channel in rc._manager.get_all_channels().values():
+        data = _data(channel)
+        if data and str(data.get("guild_id")) == str(guild.id) and (data.get("name") or "").lower() == name:
+            if types is None or data.get("type") in types:
+                return data
 
     # 2) REST
     try:
-        channels = await _get_json(f"/guilds/{guild.id}/channels")
+        channels = await _get_json(rc, f"/guilds/{guild.id}/channels")
     except NotFound:
         raise fail("Channel", value)
 
@@ -78,8 +86,9 @@ async def find_user_data(ctx, value:str) -> dict:
     if not uid:
         raise fail("User", value)
 
+    rc = rest_of(ctx)
     try:
-        data = await restapi.client.fetch_user(uid)
+        data = _data(await rc.fetch.user(uid))
     except NotFound:
         raise fail("User", value)
 
@@ -94,7 +103,7 @@ async def search_member_data(ctx, value:str) -> dict | None:
         return None
 
     try:
-        found = await _get_json(f"/guilds/{guild.id}/members/search", query=query, limit=10)
+        found = await _get_json(rest_of(ctx), f"/guilds/{guild.id}/members/search", query=query, limit=10)
     except NotFound:
         return None
 
@@ -114,8 +123,9 @@ async def find_member_data(ctx, value:str) -> dict:
     uid = match_id(value, USER_MENTION)
 
     if uid:
+        rc = rest_of(ctx)
         try:
-            data = await restapi.client.fetch_member(str(guild.id), uid)
+            data = _data(await rc.fetch.member(str(guild.id), uid))
         except NotFound:
             raise fail("Member", value)
 
@@ -132,8 +142,9 @@ async def find_member_data(ctx, value:str) -> dict:
 async def find_guild_data(ctx, value:str) -> dict:
     gid = match_id(value, re.compile(r"^(\d+)$"))
     if gid:
+        rc = rest_of(ctx)
         try:
-            data = await restapi.client.fetch_guild(gid)
+            data = _data(await rc.fetch.guild(gid))
         except NotFound:
             raise fail("Server", value)
 
@@ -141,11 +152,12 @@ async def find_guild_data(ctx, value:str) -> dict:
             raise fail("Server", value)
         return data
 
-    rc = restapi.client
+    rc = rest_of(ctx)
     name = value.strip().lower()
-    if rc._cache_guilds is not None and name:
-        for data, _ in list(rc._cache_guilds.values()):
-            if (data.get("name") or "").lower() == name:
+    if name:
+        for guild in rc._manager.get_all_guilds().values():
+            data = _data(guild)
+            if data and (data.get("name") or "").lower() == name:
                 return data
 
     raise fail("Server", value)

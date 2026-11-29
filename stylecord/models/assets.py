@@ -1,74 +1,169 @@
+from __future__ import annotations
+
+import urllib.parse
+from pathlib import Path
+
+from .._shareability.slots import auto_slots
+
 from ..types.snowflake import Snowflake
 
-class Asset:
-    BASE_URL = "https://cdn.discordapp.com"
+FORMAT_MAP = {
+    1: "png",
+    2: "png",
+    3: "json",
+    4: "gif"
+}
+FORMATS = ["png", "jpg", "jpeg", "webp",
+          "gif", "apng", "json"]
 
-    def __init__(self, path:str):
-        self._path = path
+@auto_slots
+class Asset:
+    BASE = "https://cdn.discordapp.com"
+    
+    def __init__(
+        self,
+        restapi,
+        path:str,
+        format:str | None = None,
+        size:int | None = 1024,
+        animated:bool = False
+    ):
+        if size is not None:
+            if not (16 <= size <= 4096 and (size & (size - 1)) == 0):
+                raise ValueError('size must be a power of 2 between 16 and 4096')
+
+        self._restapi = restapi
+        
+        self.path:str = path
+        self.format:str = format
+        self.size:int = size
+        self.animated:bool = animated
 
     @property
     def url(self) -> str | None:
-        return f"{self.BASE_URL}/{self._path}" if self._path else None
+        if not self.path:
+            return None
+            
+        ext = self._create_ext(self.format)
+        base_url = f"{self.BASE}/{self.path}.{ext}"
 
+        query_params = self._query_params(self.size)
+        if query_string := urllib.parse.urlencode(query_params):
+            return f"{base_url}?{query_string}"
+            
+        return base_url
 
-class GuildAssets:
-    def __init__(
-        self,
-        guild_id: Snowflake,
-        icon_hash: str | None = None,
-        splash_hash: str | None = None,
-        discovery_splash_hash: str | None = None,
-        banner_hash: str | None = None,
-        home_banner_hash: str | None = None,
-        widget_image_hash: str | None = None,
-        application_command_badge_hash: str | None = None,
-    ):
-        self.guild_id = guild_id.value
-        self.icon = Asset(f"icons/{guild_id}/{icon_hash}.png") if icon_hash else Asset(None)
-        self.splash = Asset(f"splashes/{guild_id}/{splash_hash}.png") if splash_hash else Asset(None)
-        self.discovery_splash = Asset(f"discovery-splashes/{guild_id}/{discovery_splash_hash}.png") if discovery_splash_hash else Asset(None)
-        self.banner = Asset(f"banners/{guild_id}/{banner_hash}.png") if banner_hash else Asset(None)
-        self.home_banner = Asset(f"home-banners/{guild_id}/{home_banner_hash}.png") if home_banner_hash else Asset(None)
-        self.widget_image = Asset(f"widget-images/{guild_id}/{widget_image_hash}.png") if widget_image_hash else Asset(None)
-        self.application_command_badge = Asset(f"application-command-badges/{guild_id}/{application_command_badge_hash}.png") if application_command_badge_hash else Asset(None)
+    def url_as(self, *, size:int = None, format:str = None) -> str | None:
+        if not self.path:
+            return None
+
+        ext = self._create_ext(format)
+        base_url = f"{self.BASE}/{self.path}.{ext}"
+
+        query_params = self._query_params(size)
+        if query_string := urllib.parse.urlencode(query_params):
+            return f"{base_url}?{query_string}"
+            
+        return base_url
+
+    def replace(self, *, format:str = None, size:int = None) -> "Asset":
+        return self.__class__(
+            self.path,
+            self._create_ext(format),
+            size if size is not None else self.size,
+            self.animated
+        )
+
+    async def read(self) -> bytes:
+        return await self._restapi.get_file_buffer(self.path)
+
+    async def save(self, destination:str | path, *, seek_begin:bool = True):
+        data = await self.read()
+        path = Path(destination)
+
+        if path.is_dir():
+            path = path / (self.filename or "unknown_file")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return len(data)
+
+        if isinstance(destination, str) or isinstance(destination, Path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return len(data)
+
+        written = destination.write(data)
+        if seek_begin:
+            destination.seek(0)
+        return written
+
+    def to_attachment(self, *, format:str = None, size:int = 1024) -> Attachment:
+        from .attachments import Attachment
         
+        if not (16 <= size <= 4096 and (size & (size - 1)) == 0):
+            raise ValueError('size must be a power of 2 between 16 and 4096')
 
-class UserAssets:
-    def __init__(
-        self,
-        user_id: Snowflake,
-        avatar_hash: str | None = None,
-        banner_hash: str | None = None,
-        avatar_decoration_data: dict | None = None,
-    ):
-        self.user_id = user_id.value
+        ext = self._create_ext(format)
+        data = {
+            "size": size,
+            "url": f"{path}.{ext}"
+        }
+        
+        return Attachment(data, restapi)
+        
+    def __repr__(self):
+        return (
+            f"<{self.__class__.__name__} "
+            f"path={self.path} "
+            f"format={self.format} "
+            f"size={self.size} "
+            f"is_animated={self.animated}>"
+        )
 
-        # Avatar (detecta animado)
-        if avatar_hash:
-            ext = "gif" if avatar_hash.startswith("a_") else "png"
-            self.avatar = Asset(f"avatars/{user_id}/{avatar_hash}.{ext}")
+    #===| internal functions |===#
+    def _create_ext(self, format:str) -> str:
+        if format is not None and format in FORMATS:
+            ext = format
         else:
-            self.avatar = Asset(None)
-
-        # Banner
-        self.banner = Asset(f"banners/{user_id}/{banner_hash}.png") if banner_hash else Asset(None)
-
-        # Avatar decoration  
-        if avatar_decoration_data and avatar_decoration_data.get("asset"):
-            self.avatar_decoration = Asset(
-                f"avatar-decorations/{user_id}/{avatar_decoration_data['asset']}.png"
+            ext = (
+                self.format if self.format in FORMATS
+                else "gif" if self.animated
+                else "png"
             )
-        else:
-            self.avatar_decoration = Asset(None)
+    
+        return ext
 
-class StickerAssets:
-    def __init__(self, sticker_id, format_type):
-        # format_type: 1 = PNG, 2 = APNG, 3 = Lottie
-        if format_type == 1:
-            self.asset = Asset(f"stickers/{sticker_id}.png")
-        elif format_type == 2:
-            self.asset = Asset(f"stickers/{sticker_id}.png")  # APNG
-        elif format_type == 3:
-            self.asset = Asset(f"stickers/{sticker_id}.json")
-        else:
-            self.asset = Asset(None)
+    def _query_params(self, size:int = None) -> dict:
+        if size is not None:
+            if not (16 <= size <= 4096 and (size & (size - 1)) == 0):
+                raise ValueError('size must be a power of 2 between 16 and 4096')
+            return {"size": size}
+        
+        return {}
+
+class GuildAssets: pass
+class StickerAssets: pass
+class UserAssets: pass
+"""
+@auto_slots
+class EmojiAsset(Asset):
+    def __init__(self, restapi, data:dict):
+        super().__init__(
+            restapi,
+            f"emojis/{data.get('id')}",
+            "gif" if data.get("animated") else "png",
+            None,
+            data.get("animated")
+        )
+
+        self.id:int = (
+            Snowflake(data["id"])
+            if data.get("id")
+            else None
+        )
+        self.name:str = data.get("name")
+        self.roles:"Roles" = "in development"
+        self.user:"ParcialUser" = "in development"
+        self.require_colons:bool = data.get("require_colons", True)
+        self.managed:bool = data.get("managed", False)
+"""

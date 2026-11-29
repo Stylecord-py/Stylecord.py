@@ -1,37 +1,20 @@
-import os, pkgutil, inspect, importlib
-from . import models
-from .models import *
+import importlib
 
-_BLACKLIST = {"__init__", "_utils", "classes"}
-__all__ = []
-__all__ += models.__all__
-#__all__ += types.__all__
+from ._shareability.lazy import package_exports
+from ._exports import EXPORTS, SUBMODULES
 
-base_path = os.path.dirname(__file__)
+# Nada daqui é importado agora: cada nome (stylecord.Guild, stylecord.Client, ...)
+# carrega só o módulo dele no primeiro acesso. Regere o _exports.py com
+# `python tools/gen_exports.py` quando criar classes/funções públicas novas.
+_getattr, __dir__, __all__ = package_exports(__name__, EXPORTS, SUBMODULES)
 
-def load_modules_recursively(path, package_name):
-    for loader, module_name, is_pkg in pkgutil.iter_modules([path]):
-        if module_name.startswith("_") or module_name in _BLACKLIST:
-            continue
+_ALIASES = {"commands": "ext.commands"}
 
-        full_name = f"{package_name}.{module_name}"
-        module = importlib.import_module(full_name)
+def __getattr__(name):
+    alias = _ALIASES.get(name)
+    if alias:
+        module = importlib.import_module(f"{__name__}.{alias}")
+        globals()[name] = module
+        return module
 
-        for name, obj in inspect.getmembers(module, inspect.isfunction):
-            if not name.startswith("_"):
-                globals()[name] = obj
-                __all__.append(name)
-
-        for name, obj in inspect.getmembers(module, inspect.isclass):
-            if not name.startswith("_"):
-                globals()[name] = obj
-                __all__.append(name)
-
-        if is_pkg:
-            sub_path = os.path.join(path, module_name)
-            load_modules_recursively(sub_path, full_name)
-
-load_modules_recursively(base_path, __name__)
-from .ext import commands
-from .ext.commands import *
-__all__ += commands.__all__
+    return _getattr(name)

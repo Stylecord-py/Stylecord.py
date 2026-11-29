@@ -1,19 +1,19 @@
-from .._utils import restapi
+from .._shareability.slots import auto_slots
+from .._utils.convert import find_guild_data, rest_of
 
 from ..types.snowflake import Snowflake
 
-from .emoji import Emoji
+from .emojis import Emoji
 from .role import Role
 from .sticker import Sticker
 from .assets import Asset, GuildAssets
-from .channel import Channel
 from .user import User
-from ._utils.convert import find_guild_data
 
+@auto_slots
 class Guild:
     def __init__(
         self,
-        data:dict,
+        data:dict = {},
         afk_channel = None,
         system_channel = None,
         rules_channel = None,
@@ -21,14 +21,18 @@ class Guild:
         widget_channel = None,
         public_updates_channel = None,
         owner = None,
-        members = None
+        members = None,
+        restapi = None
     ):
+        self._restapi = restapi
+
         # === Identidade ===
         id = data.get("id")
-        self.id = Snowflake(id)
+        self.id: Snowflake = Snowflake(id) if id else None
         self.name = data.get("name")
         self.description = data.get("description")
         self.owner = owner
+        self.raw_data = data
         self.region = data.get("region")
         self.widget_enabled = data.get("widget_enabled", False)
         self.mfa_level = data.get("mfa_level", 0)
@@ -49,7 +53,8 @@ class Guild:
         home_banner_hash = data.get("home_banner")
         widget_image_hash = data.get("widget_image")
         application_command_badge_hash = data.get("application_command_badge")
-        
+
+        """
         self.icon = Asset(f"icons/{id}/{icon_hash}.png") if icon_hash else Asset(None)
         self.banner = Asset(f"banners/{id}/{banner_hash}.png") if banner_hash else Asset(None)
         self.splash = Asset(f"splashes/{id}/{splash_hash}.png") if splash_hash else Asset(None)
@@ -57,7 +62,7 @@ class Guild:
         self.home_banner = Asset(f"home-banners/{id}/{home_banner_hash}.png") if home_banner_hash else Asset(None)
         self.widget_image = Asset(f"widget-images/{id}/{widget_image_hash}.png") if widget_image_hash else Asset(None)
         self.application_command_badge = Asset(f"application-command-badges/{id}/{application_command_badge_hash}.png") if application_command_badge_hash else Asset(None)
-        self.guild_assets = guild_assets = GuildAssets(
+        self.guild_assets: GuildAssets = GuildAssets(
             guild_id=self.id,
             icon_hash=icon_hash,
             banner_hash=banner_hash,
@@ -66,7 +71,8 @@ class Guild:
             home_banner_hash=home_banner_hash,
             widget_image_hash=widget_image_hash,
             application_command_badge_hash=application_command_badge_hash
-        )
+        ) if self.id else None
+        """
         
         # === Configuração de canais ===
         self.afk_channel = afk_channel
@@ -87,54 +93,51 @@ class Guild:
 
         # === Estruturas internas ===
         self.roles = [Role(r) for r in data.get("roles", [])]
-        self.emojis = [Emoji(e) for e in data.get("emojis", [])]
+        #self.emojis = [Emoji(e) for e in data.get("emojis", [])]
         self.stickers = [Sticker(s) for s in data.get("stickers", [])]
         
     @classmethod
-    async def create(cls, data:dict):
-        self = cls(data)
+    async def create(cls, data:dict, restapi = None):
+        self = cls(data, restapi=restapi)
+
+        if restapi is None:
+            return self
 
         # AFK Channel
         afk_channel_id = data.get("afk_channel_id")
         if afk_channel_id:
-            afk_channel_data = await restapi.client.fetch_channel(afk_channel_id)
-            self.afk_channel = await Channel.from_dict(afk_channel_data)
+            self.afk_channel = await restapi.fetch.channel(afk_channel_id)
 
         # System Channel
         system_channel_id = data.get("system_channel_id")
         if system_channel_id:
-            system_channel_data = await restapi.client.fetch_channel(system_channel_id)
-            self.system_channel = await Channel.from_dict(system_channel_data)
+            self.system_channel = await restapi.fetch.channel(system_channel_id)
 
         # Rules Channel
         rules_channel_id = data.get("rules_channel_id")
         if rules_channel_id:
-            rules_channel_data = await restapi.client.fetch_channel(rules_channel_id)
-            self.rules_channel = await Channel.from_dict(rules_channel_data)
+            self.rules_channel = await restapi.fetch.channel(rules_channel_id)
 
         # Safety Alerts Channel
         safety_alerts_channel_id = data.get("safety_alerts_channel_id")
         if safety_alerts_channel_id:
-            safety_alerts_channel_data = await restapi.client.fetch_channel(safety_alerts_channel_id)
-            self.safety_alerts_channel = await Channel.from_dict(safety_alerts_channel_data)
+            self.safety_alerts_channel = await restapi.fetch.channel(safety_alerts_channel_id)
 
         # Public Updates Channel
         public_updates_channel_id = data.get("public_updates_channel_id")
         if public_updates_channel_id:
-            public_updates_channel_data = await restapi.client.fetch_channel(public_updates_channel_id)
-            self.public_updates_channel = await Channel.from_dict(public_updates_channel_data)
+            self.public_updates_channel = await restapi.fetch.channel(public_updates_channel_id)
 
         # Owner
         owner_id = data.get("owner_id")
         if owner_id:
-            owner_data = await restapi.client.fetch_user(owner_id)
-            self.owner = User(owner_data)
+            self.owner = await restapi.fetch.user(owner_id)
         
         return self
 
     @staticmethod
     async def convert(ctx, value:str) -> "Guild":
-        return await Guild.create(await find_guild_data(ctx, value))
+        return await Guild.create(await find_guild_data(ctx, value), rest_of(ctx))
 
     #===| FUNCTIONS |===#
     def get_member(self, member_id:Snowflake):
