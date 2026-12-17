@@ -2,16 +2,19 @@ name: Discord Webhook
 
 on:
   push:
-  workflow_dispatch:
+  pull_request:
+    types: [opened, closed]
 
 jobs:
-  notify-push:
+  notify-discord:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
+        if: github.event_name == 'push'
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          clean: true
 
       - name: Discord Webhook Notify
         env:
@@ -25,14 +28,23 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           BEFORE_SHA: ${{ github.event.before }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
+          COMMIT_URL: ${{ github.event.head_commit.url }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
         run: |
           python3 - << 'EOF'
           import json
           import os
           import subprocess
-          from urllib import request
+          from urllib import error, request
 
-          webhook_url = os.environ["DISCORD_WEBHOOK_URL"]
+          webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          if not webhook_url:
+              raise RuntimeError("DISCORD_WEBHOOK_URL is empty or not set in Secrets")
+
           event_name = os.environ["EVENT_NAME"]
           repo = os.environ["REPO"]
           server_url = os.environ["SERVER_URL"]
@@ -52,10 +64,12 @@ jobs:
               case "push":
                   raw_msg = os.environ.get("COMMIT_MSG", "")
                   commit_message = raw_msg.splitlines()[0] if raw_msg else "No message"
+                  commit_url = os.environ.get("COMMIT_URL") or f"{server_url}/{repo}/commits/{ref_name}"
+
                   title = f"New push in branch {ref_name}"
                   description = commit_message
                   color = 3066993
-                  target_url = f"{server_url}/{repo}/commits/{ref_name}"
+                  target_url = commit_url
 
                   before_sha = os.environ.get("BEFORE_SHA", "")
                   added = 0
@@ -99,9 +113,47 @@ jobs:
 
                   fields.append({
                       "name": "Commit Changes",
-                      "value": f"``[+]`` **Added**: {added} | ``[-]`` **Removed**: {removed} | ``[=]`` **Unchanged**: {unchanged}",
+                      "value": f"`[+]` **Added**: {added} | `[-]` **Removed**: {removed} | `[=]` **Unchanged**: {unchanged}",
                       "inline": False,
                   })
+                  fields.append({
+                      "name": "Diff / Commit",
+                      "value": f"[View commit changes]({commit_url})",
+                      "inline": False,
+                  })
+
+              case "pull_request":
+                  pr_action = os.environ.get("PR_ACTION", "")
+                  pr_title = os.environ.get("PR_TITLE", "No title")
+                  pr_number = os.environ.get("PR_NUMBER", "")
+                  pr_merged = os.environ.get("PR_MERGED", "false").lower() == "true"
+                  pr_url = os.environ.get("PR_URL") or f"{server_url}/{repo}/pulls"
+
+                  if pr_action == "closed" and pr_merged:
+                      status = "Merged"
+                      color = 10181046
+                  elif pr_action == "closed":
+                      status = "Closed"
+                      color = 15158332
+                  else:
+                      status = "Opened"
+                      color = 15844367
+
+                  title = f"Pull Request #{pr_number} ({status}): {pr_title}"
+                  description = f"Updated in `{repo}`"
+                  target_url = pr_url
+
+                  fields.append({
+                      "name": "Status",
+                      "value": f"`{status}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Pull Request",
+                      "value": f"[View PR changes]({pr_url})",
+                      "inline": True,
+                  })
+
               case _:
                   title = f"Event: {event_name}"
                   description = f"Triggered in `{repo}`"
@@ -129,5 +181,11 @@ jobs:
               },
               method="POST",
           )
-          request.urlopen(req)
+
+          try:
+              with request.urlopen(req) as resp:
+                  print("Discord response status:", resp.status)
+          except error.HTTPError as e:
+              body = e.read().decode("utf-8", errors="replace")
+              raise RuntimeError(f"Discord HTTP {e.code}: {body}") from e
           EOF
