@@ -1,0 +1,17 @@
+line-length = 100
+target-version = "py312"
+src = ["src"]
+include = ["src/**/*.py", "src/**/*.pyi"]
+extend-exclude = ["*.c", "*.so", "*.pyd", "build", "dist"]
+
+[lint]
+extend-select = ["I", "UP", "B"]
+ignore = []
+
+[lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"tests/**/*.py" = ["S101"]
+
+[format]
+quote-style = "double"
+indent-style = "space"

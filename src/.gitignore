@@ -1,0 +1,7 @@
+#===| BUILD |===#
+*.so
+*.c
+/build/
+/dist/
+/zips/
+/*.egg-info/

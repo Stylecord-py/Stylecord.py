@@ -1,0 +1,132 @@
+name: Discord Webhook
+
+on:
+  push:
+
+jobs:
+  notify-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Discord Webhook Notify
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          AUTHOR_NAME: ${{ github.event.sender.login }}
+          AUTHOR_AVATAR: ${{ github.event.sender.avatar_url }}
+          AUTHOR_URL: ${{ github.event.sender.html_url }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import subprocess
+          from urllib import request
+
+          webhook_url = os.environ["DISCORD_WEBHOOK_URL"]
+          event_name = os.environ["EVENT_NAME"]
+          repo = os.environ["REPO"]
+          server_url = os.environ["SERVER_URL"]
+          ref_name = os.environ["REF_NAME"]
+
+          author = {
+              "name": os.environ["AUTHOR_NAME"],
+              "url": os.environ["AUTHOR_URL"],
+              "icon_url": os.environ["AUTHOR_AVATAR"],
+          }
+
+          fields = []
+          color = 3066993
+          target_url = f"{server_url}/{repo}"
+
+          match event_name:
+              case "push":
+                  raw_msg = os.environ.get("COMMIT_MSG", "")
+                  commit_message = raw_msg.splitlines()[0] if raw_msg else "No message"
+                  title = f"New push in branch {ref_name}"
+                  description = commit_message
+                  color = 3066993
+                  target_url = f"{server_url}/{repo}/commits/{ref_name}"
+
+                  before_sha = os.environ.get("BEFORE_SHA", "")
+                  added = 0
+                  removed = 0
+                  unchanged = 0
+
+                  diff_cmd = (
+                      ["git", "diff", "--numstat", before_sha, "HEAD"]
+                      if before_sha and set(before_sha) != {"0"}
+                      else ["git", "diff", "--numstat", "HEAD~1", "HEAD"]
+                  )
+
+                  try:
+                      numstat = subprocess.check_output(
+                          diff_cmd, text=True, stderr=subprocess.DEVNULL
+                      )
+                      for line in numstat.splitlines():
+                          parts = line.split("\t")
+                          if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                              added += int(parts[0])
+                              removed += int(parts[1])
+
+                      tracked_files = subprocess.check_output(
+                          ["git", "ls-files", "-z"], text=True
+                      ).split("\x00")
+                      total_lines_now = 0
+                      for filepath in tracked_files:
+                          if not filepath or not os.path.isfile(filepath):
+                              continue
+                          try:
+                              with open(filepath, "rb") as f:
+                                  data = f.read()
+                              if b"\x00" not in data:
+                                  total_lines_now += len(data.splitlines())
+                          except OSError:
+                              pass
+
+                      unchanged = max(total_lines_now - added, 0)
+                  except subprocess.CalledProcessError:
+                      pass
+
+                  fields.append({
+                      "name": "Commit Changes",
+                      "value": f"``[+]`` **Added**: {added} | ``[-]`` **Removed**: {removed} | ``[=]`` **Unchanged**: {unchanged}",
+                      "inline": False,
+                  })
+              case _:
+                  title = f"Event: {event_name}"
+                  description = f"Triggered in `{repo}`"
+                  color = 9807270
+
+          embed = {
+              "author": author,
+              "title": title,
+              "description": description,
+              "color": color,
+              "url": target_url,
+          }
+
+          if fields:
+              embed["fields"] = fields
+
+          payload = {"embeds": [embed]}
+
+          req = request.Request(
+              webhook_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "GitHub-Actions-Webhook",
+              },
+              method="POST",
+          )
+          request.urlopen(req)
+          EOF

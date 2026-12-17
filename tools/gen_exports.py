@@ -1,16 +1,30 @@
+"""
+Generates the _exports.py files (public name -> module where it is defined) used by
+__init__.py for lazy exporting.
+
+    python tools/gen_exports.py            # rewrites the _exports.py file
+    python tools/gen_exports.py --check    # Just check (it will drop to 1 if it's outdated)
+
+Run it again whenever you create/rename a public class or function.
+It doesn't import any Stylecord modules (it only reads the code with ast), so there's no need to compile anything.
+"""
 import ast, os, sys
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stylecord")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src", "stylecord")
 ROOT = os.path.normpath(ROOT)
 
+# package -> (folders/modules ignored, aliases {name: "relative.path"})
 PACKAGES = {
-    "": ({"_utils", "_shareability", "_connection", "classes"}, {}),
-    "models": (set(), {}),
+    "": ({"_utils"}, {}),
+    #"models": (set(), {}),
     "types": (set(), {}),
-    "errors": (set(), {}),
-    "ext": ({"commands"}, {}),
-    "ext/commands": (set(), {}),
-    "ext/decorators": (set(), {}),
+    "http": (set(), {}),
+    "exceptions": (set(), {}),
+    "managers": (set(), {}),
+    "compatibility": (set(), {})
+    #"ext": ({"commands"}, {}),
+    #"ext/commands": (set(), {}),
+    #"ext/decorators": (set(), {}),
 }
 
 def definitions(path):
@@ -57,8 +71,8 @@ def build(rel, skip):
     for name, module in found:
         if name in exports and exports[name] != module:
             duplicates.setdefault(name, [exports[name]]).append(module)
-        exports[name] = module
-
+        exports[name] = module  
+        
     return exports, submodules, duplicates
 
 def render(exports, submodules):
