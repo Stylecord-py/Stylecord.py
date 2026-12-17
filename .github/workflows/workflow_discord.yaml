@@ -2,6 +2,7 @@ name: Discord Webhook
 
 on:
   push:
+  workflow_dispatch:
 
 jobs:
   notify-push:
