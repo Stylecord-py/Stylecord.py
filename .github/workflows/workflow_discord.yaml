@@ -12,8 +12,8 @@ on:
     types: [opened]
   issue_comment:
     types: [created]
-  workflow_run:
-    types: [completed]
+  #workflow_run:
+  #  types: [completed]
   create:
   delete:
   fork:
