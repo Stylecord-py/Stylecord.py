@@ -19,7 +19,7 @@ setup(
     name="stylecord.py",
     version="1.0.0b2",
     description="A Discord library focused on balancing simplicity, ease of use, and performance.",
-    long_description=open("docs/README.md").read(),
+    long_description=open("README.md").read(),
     long_description_content_type="text/markdown",
     url="https://www.github.com/Manofox-br/Stylecord.py",
     author="Manofox-br",

@@ -23,8 +23,6 @@ on:
     types: [created]
   discussion_comment:
     types: [created]
-  dependabot_alert:
-    types: [created]
   milestone:
     types: [created, closed]
   gollum:
@@ -462,4 +460,92 @@ jobs:
               case "milestone":
                   ms_title = os.environ.get("MILESTONE_TITLE") or "Milestone"
                   ms_action = os.environ.get("MILESTONE_ACTION") or "updated"
-                  ms_url = os.environ.get("MILESTONE_URL") or f"{server_url}/{repo}/milestone
+                  ms_url = os.environ.get("MILESTONE_URL") or f"{server_url}/{repo}/milestones"
+
+                  title = f"Milestone {ms_action.capitalize()}: {ms_title}"
+                  description = f"Updated in `{repo}`"
+                  color = 8311585  # Olive / Lime-green
+                  target_url = ms_url
+
+                  fields.append({
+                      "name": "Milestone",
+                      "value": f"[View milestone]({ms_url})",
+                      "inline": False,
+                  })
+
+              case "gollum":
+                  raw_pages = os.environ.get("WIKI_PAGES", "[]")
+                  page_names = []
+                  try:
+                      parsed_pages = json.loads(raw_pages)
+                      if isinstance(parsed_pages, list):
+                          page_names = [
+                              f"`{p.get('title', 'Page')}` ({p.get('action', 'updated')})"
+                              for p in parsed_pages
+                              if isinstance(p, dict)
+                          ]
+                  except json.JSONDecodeError:
+                      pass
+
+                  title = f"Wiki updated in {repo}"
+                  description = ", ".join(page_names[:5]) if page_names else f"Wiki edited in `{repo}`"
+                  color = 10197915  # Slate gray
+                  target_url = f"{server_url}/{repo}/wiki"
+
+                  fields.append({
+                      "name": "Wiki",
+                      "value": f"[Open Wiki]({target_url})",
+                      "inline": False,
+                  })
+
+              case "member":
+                  member_login = os.environ.get("MEMBER_LOGIN") or "new member"
+                  member_url = os.environ.get("MEMBER_URL") or f"{server_url}/{member_login}"
+
+                  title = f"New collaborator added: {member_login}"
+                  description = f"Added to `{repo}`"
+                  color = 2067276  # Dark sea-green
+                  target_url = member_url
+
+                  fields.append({
+                      "name": "Collaborator",
+                      "value": f"[{member_login}]({member_url})",
+                      "inline": True,
+                  })
+
+              case _:
+                  title = f"Event: {event_name}"
+                  description = f"Triggered in `{repo}`"
+                  color = 9807270  # Gray
+
+          embed = {
+              "author": author,
+              "title": title,
+              "description": description,
+              "color": color,
+              "url": target_url,
+              "timestamp": datetime.now(timezone.utc).isoformat(),
+          }
+
+          if fields:
+              embed["fields"] = fields
+
+          payload = {"embeds": [embed]}
+
+          req = request.Request(
+              webhook_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "GitHub-Actions-Webhook",
+              },
+              method="POST",
+          )
+
+          try:
+              with request.urlopen(req) as resp:
+                  print("Discord response status:", resp.status)
+          except error.HTTPError as e:
+              body = e.read().decode("utf-8", errors="replace")
+              raise RuntimeError(f"Discord HTTP {e.code}: {body}") from e
+          EOF

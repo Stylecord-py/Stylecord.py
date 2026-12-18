@@ -6,7 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "stylecord.py"
 version = "1.0.0b2"
 description = "A Discord library focused on balancing simplicity, ease of use, and performance."
-readme = "docs/README.md"
+readme = "README.md"
+license = "GPL-3.0-or-later"
 requires-python = ">=3.10"
 authors = [
     { name = "Manofox-br" },
@@ -38,3 +39,4 @@ skip = "cp36-* cp37-* cp38-* pp*"
 
 [tool.setuptools.packages.find]
 include = ["stylecord*"]
+where = ["."]
