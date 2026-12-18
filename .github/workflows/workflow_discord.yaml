@@ -1,0 +1,465 @@
+name: Discord Webhook
+
+on:
+  push:
+  pull_request:
+    types: [opened, closed]
+  pull_request_review:
+    types: [submitted]
+  release:
+    types: [published]
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    types: [completed]
+  create:
+  delete:
+  fork:
+  watch:
+    types: [started]
+  discussion:
+    types: [created]
+  discussion_comment:
+    types: [created]
+  dependabot_alert:
+    types: [created]
+  milestone:
+    types: [created, closed]
+  gollum:
+  member:
+    types: [added]
+  workflow_dispatch:
+
+jobs:
+  notify-discord:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.name != 'Discord Webhook'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          clean: true
+
+      - name: Discord Webhook Notify
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          AUTHOR_NAME: ${{ github.event.sender.login }}
+          AUTHOR_AVATAR: ${{ github.event.sender.avatar_url }}
+          AUTHOR_URL: ${{ github.event.sender.html_url }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          COMMIT_URL: ${{ github.event.head_commit.url }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          REVIEW_URL: ${{ github.event.review.html_url }}
+          REVIEW_BODY: ${{ github.event.review.body }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
+          WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          REF_TYPE: ${{ github.event.ref_type }}
+          EVENT_REF: ${{ github.event.ref }}
+          FORK_FULL_NAME: ${{ github.event.forkee.full_name }}
+          FORK_URL: ${{ github.event.forkee.html_url }}
+          DISC_TITLE: ${{ github.event.discussion.title }}
+          DISC_URL: ${{ github.event.discussion.html_url }}
+          DISC_NUMBER: ${{ github.event.discussion.number }}
+          DISC_CATEGORY: ${{ github.event.discussion.category.name }}
+          ALERT_PKG: ${{ github.event.alert.security_advisory.package.name }}
+          ALERT_SEVERITY: ${{ github.event.alert.security_advisory.severity }}
+          ALERT_SUMMARY: ${{ github.event.alert.security_advisory.summary }}
+          ALERT_URL: ${{ github.event.alert.html_url }}
+          MILESTONE_TITLE: ${{ github.event.milestone.title }}
+          MILESTONE_URL: ${{ github.event.milestone.html_url }}
+          MILESTONE_ACTION: ${{ github.event.action }}
+          WIKI_PAGES: ${{ toJSON(github.event.pages) }}
+          MEMBER_LOGIN: ${{ github.event.member.login }}
+          MEMBER_URL: ${{ github.event.member.html_url }}
+        run: |
+          python3 - << 'EOF'
+          from datetime import datetime, timezone
+          import json
+          import os
+          import subprocess
+          from urllib import error, request
+
+          webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          if not webhook_url:
+              raise RuntimeError("DISCORD_WEBHOOK_URL is empty or not set in Secrets")
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          repo = os.environ.get("REPO", "")
+          server_url = os.environ.get("SERVER_URL", "https://github.com")
+          ref_name = os.environ.get("REF_NAME", "")
+
+          author = {
+              "name": os.environ.get("AUTHOR_NAME", "Unknown"),
+              "url": os.environ.get("AUTHOR_URL", server_url),
+              "icon_url": os.environ.get("AUTHOR_AVATAR", ""),
+          }
+
+          fields = []
+          color = 9807270
+          target_url = f"{server_url}/{repo}"
+
+          match event_name:
+              case "push":
+                  raw_msg = os.environ.get("COMMIT_MSG", "")
+                  commit_message = raw_msg.splitlines()[0] if raw_msg else "No message"
+                  commit_url = os.environ.get("COMMIT_URL") or f"{server_url}/{repo}/commits/{ref_name}"
+
+                  title = f"New push in branch {ref_name}"
+                  description = f"> {commit_message}"
+                  color = 56319  # Bright cyan
+                  target_url = commit_url
+
+                  before_sha = os.environ.get("BEFORE_SHA", "")
+                  added = 0
+                  removed = 0
+                  unchanged = 0
+
+                  diff_cmd = (
+                      ["git", "diff", "--numstat", before_sha, "HEAD"]
+                      if before_sha and set(before_sha) != {"0"}
+                      else ["git", "diff", "--numstat", "HEAD~1", "HEAD"]
+                  )
+
+                  try:
+                      numstat = subprocess.check_output(
+                          diff_cmd, text=True, stderr=subprocess.DEVNULL
+                      )
+                      for line in numstat.splitlines():
+                          parts = line.split("\t")
+                          if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                              added += int(parts[0])
+                              removed += int(parts[1])
+
+                      tracked_files = subprocess.check_output(
+                          ["git", "ls-files", "-z"], text=True
+                      ).split("\x00")
+                      total_lines_now = 0
+                      for filepath in tracked_files:
+                          if not filepath or not os.path.isfile(filepath):
+                              continue
+                          try:
+                              with open(filepath, "rb") as f:
+                                  data = f.read()
+                              if b"\x00" not in data:
+                                  total_lines_now += len(data.splitlines())
+                          except OSError:
+                              pass
+
+                      unchanged = max(total_lines_now - added, 0)
+                  except subprocess.CalledProcessError:
+                      pass
+
+                  fields.append({
+                      "name": "Commit Changes",
+                      "value": f"`[+]` **Added**: {added} | `[-]` **Removed**: {removed} | `[=]` **Unchanged**: {unchanged}",
+                      "inline": False,
+                  })
+                  fields.append({
+                      "name": "Diff / Commit",
+                      "value": f"[View commit changes]({commit_url})",
+                      "inline": False,
+                  })
+
+              case "pull_request":
+                  pr_action = os.environ.get("PR_ACTION", "")
+                  pr_title = os.environ.get("PR_TITLE", "No title")
+                  pr_number = os.environ.get("PR_NUMBER", "")
+                  pr_merged = os.environ.get("PR_MERGED", "false").lower() == "true"
+                  pr_url = os.environ.get("PR_URL") or f"{server_url}/{repo}/pulls"
+
+                  if pr_action == "closed" and pr_merged:
+                      status = "Merged"
+                      color = 10181046  # Purple
+                  elif pr_action == "closed":
+                      status = "Closed"
+                      color = 15158332  # Red
+                  else:
+                      status = "Opened"
+                      color = 15844367  # Gold
+
+                  title = f"Pull Request #{pr_number} ({status}): {pr_title}"
+                  description = f"Updated in `{repo}`"
+                  target_url = pr_url
+
+                  fields.append({
+                      "name": "Status",
+                      "value": f"`{status}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Pull Request",
+                      "value": f"[View PR changes]({pr_url})",
+                      "inline": True,
+                  })
+
+              case "pull_request_review":
+                  pr_title = os.environ.get("PR_TITLE", "No title")
+                  pr_number = os.environ.get("PR_NUMBER", "")
+                  review_state = os.environ.get("REVIEW_STATE") or "reviewed"
+                  review_url = os.environ.get("REVIEW_URL") or f"{server_url}/{repo}/pulls"
+                  raw_review = os.environ.get("REVIEW_BODY", "")
+                  first_line = next((line.strip() for line in raw_review.splitlines() if line.strip()), "")
+                  preview = first_line[:200] if first_line else f"Review submitted ({review_state})"
+
+                  title = f"PR #{pr_number} Review ({review_state}): {pr_title}"
+                  description = f"> {preview}"
+                  color = 11271289  # Lavender
+                  target_url = review_url
+
+                  fields.append({
+                      "name": "Review",
+                      "value": f"[View review]({review_url})",
+                      "inline": False,
+                  })
+
+              case "release":
+                  tag_name = os.environ.get("TAG_NAME", "")
+                  release_name = os.environ.get("RELEASE_NAME") or tag_name or "Release"
+                  release_url = os.environ.get("RELEASE_URL") or f"{server_url}/{repo}/releases"
+                  raw_body = os.environ.get("RELEASE_BODY", "")
+                  first_line = next((line.strip() for line in raw_body.splitlines() if line.strip()), "")
+                  summary = first_line[:200] if first_line else f"Published in `{repo}`"
+
+                  title = f"New Release: {release_name}"
+                  description = f"> {summary}"
+                  color = 3066993  # Emerald green
+                  target_url = release_url
+
+                  fields.append({
+                      "name": "Version",
+                      "value": f"`{tag_name}`" if tag_name else "`N/A`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Release",
+                      "value": f"[View release]({release_url})",
+                      "inline": True,
+                  })
+
+              case "issues":
+                  issue_title = os.environ.get("ISSUE_TITLE") or "No title"
+                  issue_number = os.environ.get("ISSUE_NUMBER") or "?"
+                  issue_url = os.environ.get("ISSUE_URL") or f"{server_url}/{repo}/issues"
+
+                  title = f"New Issue #{issue_number}: {issue_title}"
+                  description = f"Opened in `{repo}`"
+                  color = 15105570  # Orange
+                  target_url = issue_url
+
+                  fields.append({
+                      "name": "Issue",
+                      "value": f"`#{issue_number}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Link",
+                      "value": f"[View issue]({issue_url})",
+                      "inline": True,
+                  })
+
+              case "issue_comment":
+                  issue_title = os.environ.get("ISSUE_TITLE") or "No title"
+                  issue_number = os.environ.get("ISSUE_NUMBER") or "?"
+                  comment_url = os.environ.get("COMMENT_URL") or f"{server_url}/{repo}/issues"
+                  raw_comment = os.environ.get("COMMENT_BODY", "")
+                  first_line = next((line.strip() for line in raw_comment.splitlines() if line.strip()), "")
+                  preview = first_line[:200] if first_line else "New comment added"
+
+                  title = f"New Comment on #{issue_number}: {issue_title}"
+                  description = f"> {preview}"
+                  color = 15277667  # Pink
+                  target_url = comment_url
+
+                  fields.append({
+                      "name": "Comment",
+                      "value": f"[View comment]({comment_url})",
+                      "inline": False,
+                  })
+
+              case "workflow_run":
+                  wf_name = os.environ.get("WORKFLOW_RUN_NAME") or "Workflow"
+                  conclusion = os.environ.get("WORKFLOW_RUN_CONCLUSION") or "unknown"
+                  wf_url = os.environ.get("WORKFLOW_RUN_URL") or f"{server_url}/{repo}/actions"
+                  wf_branch = os.environ.get("WORKFLOW_RUN_BRANCH") or ref_name or "unknown"
+
+                  if conclusion == "success":
+                      color = 2123412  # Royal blue
+                  elif conclusion == "failure":
+                      color = 12320855  # Dark burgundy
+                  else:
+                      color = 11027200  # Bronze
+
+                  title = f"Workflow '{wf_name}': {conclusion.capitalize()}"
+                  description = f"Branch `{wf_branch}` in `{repo}`"
+                  target_url = wf_url
+
+                  fields.append({
+                      "name": "Conclusion",
+                      "value": f"`{conclusion}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Run Log",
+                      "value": f"[View workflow run]({wf_url})",
+                      "inline": True,
+                  })
+
+              case "create":
+                  ref_type = os.environ.get("REF_TYPE") or "ref"
+                  created_ref = os.environ.get("EVENT_REF") or ref_name or "unknown"
+                  create_url = (
+                      f"{server_url}/{repo}/releases/tag/{created_ref}"
+                      if ref_type == "tag"
+                      else f"{server_url}/{repo}/tree/{created_ref}"
+                  )
+
+                  title = f"New {ref_type} created: {created_ref}"
+                  description = f"Created in `{repo}`"
+                  color = 12745742  # Dark amber
+                  target_url = create_url
+
+                  fields.append({
+                      "name": "Type",
+                      "value": f"`{ref_type}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Reference",
+                      "value": f"[View {ref_type}]({create_url})",
+                      "inline": True,
+                  })
+
+              case "delete":
+                  ref_type = os.environ.get("REF_TYPE") or "ref"
+                  deleted_ref = os.environ.get("EVENT_REF") or "unknown"
+
+                  title = f"{ref_type.capitalize()} deleted: {deleted_ref}"
+                  description = f"Deleted from `{repo}`"
+                  color = 10038562  # Dark red
+                  target_url = f"{server_url}/{repo}"
+
+                  fields.append({
+                      "name": "Type",
+                      "value": f"`{ref_type}`",
+                      "inline": True,
+                  })
+
+              case "fork":
+                  fork_name = os.environ.get("FORK_FULL_NAME") or "new fork"
+                  fork_url = os.environ.get("FORK_URL") or f"{server_url}/{repo}/network/members"
+
+                  title = f"Repository forked: {fork_name}"
+                  description = f"Forked from `{repo}`"
+                  color = 3426654  # Slate blue
+                  target_url = fork_url
+
+                  fields.append({
+                      "name": "Fork",
+                      "value": f"[View fork]({fork_url})",
+                      "inline": True,
+                  })
+
+              case "watch":
+                  title = f"New star on {repo}!"
+                  description = f"Someone starred `{repo}`."
+                  color = 16776960  # Pure yellow
+                  target_url = f"{server_url}/{repo}/stargazers"
+
+                  fields.append({
+                      "name": "Stars",
+                      "value": f"[View stargazers]({target_url})",
+                      "inline": True,
+                  })
+
+              case "discussion":
+                  disc_title = os.environ.get("DISC_TITLE") or "No title"
+                  disc_number = os.environ.get("DISC_NUMBER") or "?"
+                  disc_category = os.environ.get("DISC_CATEGORY") or "General"
+                  disc_url = os.environ.get("DISC_URL") or f"{server_url}/{repo}/discussions"
+
+                  title = f"New Discussion #{disc_number}: {disc_title}"
+                  description = f"Started in `{repo}`"
+                  color = 7506394  # Indigo blue
+                  target_url = disc_url
+
+                  fields.append({
+                      "name": "Category",
+                      "value": f"`{disc_category}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Discussion",
+                      "value": f"[View discussion]({disc_url})",
+                      "inline": True,
+                  })
+
+              case "discussion_comment":
+                  disc_title = os.environ.get("DISC_TITLE") or "No title"
+                  disc_number = os.environ.get("DISC_NUMBER") or "?"
+                  comment_url = os.environ.get("COMMENT_URL") or f"{server_url}/{repo}/discussions"
+                  raw_comment = os.environ.get("COMMENT_BODY", "")
+                  first_line = next((line.strip() for line in raw_comment.splitlines() if line.strip()), "")
+                  preview = first_line[:200] if first_line else "New reply in discussion"
+
+                  title = f"New Reply on Discussion #{disc_number}: {disc_title}"
+                  description = f"> {preview}"
+                  color = 5301186  # Light teal
+                  target_url = comment_url
+
+                  fields.append({
+                      "name": "Reply",
+                      "value": f"[View comment]({comment_url})",
+                      "inline": False,
+                  })
+
+              case "dependabot_alert":
+                  pkg_name = os.environ.get("ALERT_PKG") or "dependency"
+                  severity = os.environ.get("ALERT_SEVERITY") or "unknown"
+                  summary = (os.environ.get("ALERT_SUMMARY") or "Security alert detected")[:200]
+                  alert_url = os.environ.get("ALERT_URL") or f"{server_url}/{repo}/security/dependabot"
+
+                  title = f"Dependabot Alert ({severity}): {pkg_name}"
+                  description = f"> {summary}"
+                  color = 16733525  # Coral
+                  target_url = alert_url
+
+                  fields.append({
+                      "name": "Severity",
+                      "value": f"`{severity}`",
+                      "inline": True,
+                  })
+                  fields.append({
+                      "name": "Advisory",
+                      "value": f"[View alert]({alert_url})",
+                      "inline": True,
+                  })
+
+              case "milestone":
+                  ms_title = os.environ.get("MILESTONE_TITLE") or "Milestone"
+                  ms_action = os.environ.get("MILESTONE_ACTION") or "updated"
+                  ms_url = os.environ.get("MILESTONE_URL") or f"{server_url}/{repo}/milestone

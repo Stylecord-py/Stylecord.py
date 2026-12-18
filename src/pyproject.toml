@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61.0", "Cython>=3.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stylecord.py"
+version = "1.0.0b2"
+description = "A Discord library focused on balancing simplicity, ease of use, and performance."
+readme = "docs/README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Manofox-br" },
+    { name = "PauloDevz" }
+]
+dependencies = [
+    "picows>=2.3.1",
+    "requests>=2.31.0",
+    "httpx>=0.28.1",
+    "cython>=3.3.0"
+]
+
+[project.urls]
+Repository = "https://github.com/Manofox-br/Stylecord.py"
+Issues = "https://github.com/Manofox-br/Stylecord.py/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1"
+]
+
+[tool.build-system]
+requires = ["setuptools>=68.0", "wheel", "cython>=3.3.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.cibuildwheel]
+before-build = "pip install Cython"
+skip = "cp36-* cp37-* cp38-* pp*"
+
+[tool.setuptools.packages.find]
+include = ["stylecord*"]

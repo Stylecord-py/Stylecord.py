@@ -1,0 +1,29 @@
+#===| PYTHON |===#
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyd
+*.pyo
+
+#===| VIRTUAL ENV |===#
+.venv/
+env/
+venv/
+ENV/
+
+#===| LOGS & CONFIG |===#
+*.log
+*.pot
+*.mo
+
+#===| IDEs |===#
+.vscode/
+.idea/
+*.swp
+*.swo
+
+#===| TESTS |===#
+.coverage
+.pytest_cache/
+.tox/
+.mypy_cache/

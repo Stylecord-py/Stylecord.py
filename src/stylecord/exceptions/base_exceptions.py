@@ -1,0 +1,2 @@
+class StylecordException(Exception):
+    pass
