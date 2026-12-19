@@ -7,7 +7,7 @@ on:
   pull_request_review:
     types: [submitted]
   release:
-    types: [created, edited, deleted, prereleased, released, published, unpublished]
+    types: [edited, deleted, prereleased, published, unpublished]
   issues:
     types: [opened]
   issue_comment:
